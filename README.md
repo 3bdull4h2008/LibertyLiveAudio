@@ -21,3 +21,10 @@ Modern, zero-hook, zero-FPS-impact C++17 `.asi` open-world audio engine for **Gr
 ## Build (Windows x86, VS 2022 Build Tools)
 1. Run `build.bat` -> produces `build\LibertyLiveAudio.asi`.
 2. Copy `build\LibertyLiveAudio.asi` and `config\LibertyLiveAudio.ini` into `<GTAIV>\plugins\`.
+
+---
+
+## Credits & Author
+- **Author**: **Abdullah Atef (عبدالله عاطف)** — **Proud Jordanian 🇯🇴**
+- All rights reserved © Abdullah Atef. Built for the GTA IV PC modding community.
+
