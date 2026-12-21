@@ -153,12 +153,18 @@ namespace
         int toggleKey = VK_F12;
         int pollMs = 30;
         int wantedExitDelayMs = 1800; // Brief grace before fading out after stars clear
-        float evadingVolumeMult = 0.68f;   // GTA V flashing-stars hiding tension duck
-        float evadingLowPassHz = 1450.0f;  // Warm muffled hiding LPF when stars flash
-        float evadingPitchMult = 0.93f;    // Slows down slightly while hiding for breathless weight
-        float escapeFadePitch = 0.90f;     // Gently winds down tempo as chase fades out on escape
-        float wastedFadePitch = 0.74f;     // Dramatic slow-down matching GTA IV Wasted slow-mo
-        float phoneMusicDuckMult = 0.38f;  // Duck Wanted/Flight music during phone calls
+        float musicWorldLowPassHz = 5200.0f;    // sits music behind SFX instead of floating on top
+        float interiorMusicLowPassHz = 3200.0f; // subtle room/tunnel warmth on music
+        float evadingVolumeMult = 0.68f;
+        float evadingLowPassHz = 1450.0f;
+        float evadingPitchMult = 0.92f;
+        float escapeFadePitch = 0.84f;
+        float wastedFadePitch = 0.72f;
+        float phoneMusicDuckMult = 0.38f;
+        float phoneMusicLowPassHz = 1600.0f;
+        bool pauseMenuMuffle = true;            // muffle music in ESC menu instead of hard stop
+        float pauseMenuVolumeMult = 0.24f;
+        float pauseMenuLowPassHz = 750.0f;
         LayerConfig wanted[3];        // [0]=1-2*, [1]=3-4*, [2]=5-6*
         FlightConfig flight;
         AmbienceConfig ambience;
@@ -616,12 +622,18 @@ namespace
                     else if (key == "reloadkey") s.reloadKey = std::stoi(val, nullptr, 0);
                     else if (key == "togglekey") s.toggleKey = std::stoi(val, nullptr, 0);
                     else if (key == "wantedexitdelayms") s.wantedExitDelayMs = std::clamp(std::stoi(val), 0, 8000);
+                    else if (key == "musicworldlowpasshz") s.musicWorldLowPassHz = std::clamp(std::stof(val), 1500.0f, 18000.0f);
+                    else if (key == "interiormusiclowpasshz") s.interiorMusicLowPassHz = std::clamp(std::stof(val), 800.0f, 18000.0f);
                     else if (key == "evadingvolumemult") s.evadingVolumeMult = std::clamp(std::stof(val), 0.2f, 1.0f);
                     else if (key == "evadinglowpasshz") s.evadingLowPassHz = std::clamp(std::stof(val), 400.0f, 16000.0f);
                     else if (key == "evadingpitchmult") s.evadingPitchMult = std::clamp(std::stof(val), 0.75f, 1.05f);
                     else if (key == "escapefadepitch") s.escapeFadePitch = std::clamp(std::stof(val), 0.70f, 1.05f);
                     else if (key == "wastedfadepitch") s.wastedFadePitch = std::clamp(std::stof(val), 0.55f, 1.0f);
                     else if (key == "phonemusicduckmult") s.phoneMusicDuckMult = std::clamp(std::stof(val), 0.0f, 1.0f);
+                    else if (key == "phonemusiclowpasshz") s.phoneMusicLowPassHz = std::clamp(std::stof(val), 500.0f, 18000.0f);
+                    else if (key == "pausemenumuffle") s.pauseMenuMuffle = ParseBool(val, s.pauseMenuMuffle);
+                    else if (key == "pausemenuvolumemult") s.pauseMenuVolumeMult = std::clamp(std::stof(val), 0.0f, 1.0f);
+                    else if (key == "pausemenulowpasshz") s.pauseMenuLowPassHz = std::clamp(std::stof(val), 300.0f, 6000.0f);
                 }
                 else if (section == "wanted_tier_1") ApplyLayerKey(s.wanted[0], key, val);
                 else if (section == "wanted_tier_2") ApplyLayerKey(s.wanted[1], key, val);
@@ -1733,17 +1745,17 @@ namespace
                 smoothedSpeed = 0.0f;
             }
 
-            bool shouldPause = !s.enabled || mutedByUser || g.menuActive || g.loading || (s.pauseOnFocusLoss && !focused);
-            if (shouldPause != wasPaused)
+            bool hardPause = !s.enabled || mutedByUser || g.loading || (s.pauseOnFocusLoss && !focused) || (g.menuActive && !s.pauseMenuMuffle);
+            if (hardPause != wasPaused)
             {
-                PauseAllAudio(shouldPause);
-                wasPaused = shouldPause;
+                PauseAllAudio(hardPause);
+                wasPaused = hardPause;
             }
 
             if (!g.menuActive)
                 UpdateGameMusicEase(now, false);
 
-            if (shouldPause || !g.valid)
+            if (hardPause || !g.valid)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(s.pollMs));
                 continue;
@@ -1885,7 +1897,7 @@ namespace
                 }
             }
 
-            // Smart dynamic music scale: Radio override + Phone call duck + Flashing-Stars Evading tension
+            // Dynamic music scale: radio override, pause muffle, phone duck, evading, movement energy
             bool isWantedMode = (g_currentMode == MusicMode::WantedTier1 || g_currentMode == MusicMode::WantedTier2 || g_currentMode == MusicMode::WantedTier3);
             bool isEvading = isWantedMode && g.wantedFlashing;
             float targetDynScale = 1.0f;
@@ -1895,14 +1907,23 @@ namespace
             {
                 if (g_currentMode != MusicMode::None && g_activeLayerCfg.respectCarRadio && !g_activeLayerCfg.muteGameMusic && g.inVehicle && g.carRadioOn)
                     targetDynScale *= g_activeLayerCfg.carRadioDuckMult;
-                if (isEvading)
-                    targetDynScale *= s.evadingVolumeMult;
-                if (g.phoneOpen)
-                    targetDynScale *= s.phoneMusicDuckMult;
+                if (g.menuActive && s.pauseMenuMuffle)
+                    targetDynScale *= s.pauseMenuVolumeMult;
+                else
+                {
+                    if (isEvading) targetDynScale *= s.evadingVolumeMult;
+                    if (g.phoneOpen) targetDynScale *= s.phoneMusicDuckMult;
+                    // subtle movement energy coupling (calmer when stationary, fuller at chase speed)
+                    if (isWantedMode && !isEvading)
+                    {
+                        float moveEnergy = 0.88f + std::clamp(g.speedMps / 28.0f, 0.0f, 1.0f) * 0.16f;
+                        targetDynScale *= moveEnergy;
+                    }
+                }
             }
-            g_musicDynamicScale += (targetDynScale - g_musicDynamicScale) * 0.08f;
+            g_musicDynamicScale += (targetDynScale - g_musicDynamicScale) * 0.10f;
 
-            // Smooth Dynamic Pitch / Slow-Up System
+            // Dynamic Pitch / Slow-Up
             if (g_currentMode != MusicMode::None)
             {
                 float targetPitch = g_activeLayerCfg.pitch;
@@ -1930,14 +1951,24 @@ namespace
                 }
             }
 
-            // Smooth GTA V Evading LPF sweep on Wanted music
+            // In-game Mix Glue LPF: sits music behind SFX, muffles in interiors, phone, evading, and ESC menu
             if (g_musicLpfReady && g_currentMode != MusicMode::None)
             {
-                float baseCut = (g_activeLayerCfg.lowPassHz > 0.0f) ? g_activeLayerCfg.lowPassHz : 18000.0f;
-                float targetMusicCut = isEvading ? std::min(baseCut, s.evadingLowPassHz) : baseCut;
-                if (std::fabs(targetMusicCut - g_musicCurrentCutoff) > 25.0f)
+                float baseCut = (g_activeLayerCfg.lowPassHz > 0.0f)
+                    ? std::min(g_activeLayerCfg.lowPassHz, s.musicWorldLowPassHz)
+                    : s.musicWorldLowPassHz;
+                float intCut = baseCut * (1.0f - g.interiorBlend) + std::min(baseCut, s.interiorMusicLowPassHz) * g.interiorBlend;
+                float targetMusicCut = intCut;
+                if (g.menuActive && s.pauseMenuMuffle)
+                    targetMusicCut = std::min(targetMusicCut, s.pauseMenuLowPassHz);
+                else
                 {
-                    g_musicCurrentCutoff += (targetMusicCut - g_musicCurrentCutoff) * 0.10f;
+                    if (isEvading) targetMusicCut = std::min(targetMusicCut, s.evadingLowPassHz);
+                    if (g.phoneOpen) targetMusicCut = std::min(targetMusicCut, s.phoneMusicLowPassHz);
+                }
+                if (std::fabs(targetMusicCut - g_musicCurrentCutoff) > 30.0f)
+                {
+                    g_musicCurrentCutoff += (targetMusicCut - g_musicCurrentCutoff) * 0.12f;
                     ma_lpf_config lc = ma_lpf_config_init(ma_format_f32, ma_engine_get_channels(&g_engine),
                         ma_engine_get_sample_rate(&g_engine), static_cast<double>(g_musicCurrentCutoff), 2);
                     ma_lpf_node_reinit(&lc, &g_musicLpf);
@@ -2174,8 +2205,10 @@ namespace
                 float cabinVolFactor = g.inClosedCar ? s.ambience.carCabinVolumeMult : 1.0f;
                 float phoneVolFactor = g.phoneOpen ? s.ambience.phoneDuckMult : 1.0f;
                 float duckFactor = musicPlaying ? s.ambience.duckDuringMusic : 1.0f;
+                // Mute city bed & skip new one-shots while ESC menu is open
+                float menuBedMult = g.menuActive ? 0.0f : 1.0f;
                 float targetBedVol = (priority1Cutscene || g.isWastedOrBusted) ? 0.0f
-                    : std::clamp(s.ambience.cityBedVolume * s.ambience.masterVolume * altFactor * speedFactor * rainFactor * intVolFactor * cabinVolFactor * phoneVolFactor * duckFactor, 0.0f, 1.0f);
+                    : std::clamp(s.ambience.cityBedVolume * s.ambience.masterVolume * altFactor * speedFactor * rainFactor * intVolFactor * cabinVolFactor * phoneVolFactor * duckFactor * menuBedMult, 0.0f, 1.0f);
 
                 // Smooth ease for city bed volume
                 g_bedCurrentVol += (targetBedVol - g_bedCurrentVol) * 0.06f;
@@ -2210,7 +2243,7 @@ namespace
                 }
 
                 // Spawn 3D distant city events (smooth vehicle pass-bys, rare sirens, rare gunfight bursts)
-                if (!priority1Cutscene && g_burstRemaining == 0 && now >= nextOneShotAt)
+                if (!priority1Cutscene && !g.menuActive && g_burstRemaining == 0 && now >= nextOneShotAt)
                 {
                     SpawnSpatialOneShot(s, g, musicPlaying);
                     std::uniform_int_distribution<int> idist(s.ambience.minIntervalMs, s.ambience.maxIntervalMs);
@@ -2250,7 +2283,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 2.0 loaded");
+        LogLine("LibertyLiveAudio 2.1 loaded");
         LoadConfig();
 
         g_running.store(true);
