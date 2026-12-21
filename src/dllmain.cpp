@@ -34,7 +34,8 @@ namespace
         WantedTier1 = 1, // 1-2 stars
         WantedTier2 = 2, // 3-4 stars
         WantedTier3 = 3, // 5-6 stars
-        Flight = 4       // Helicopter / Plane above MinAltitudeZ
+        Combat = 4,      // Sustained zero-star mission/world gunfight (all GTA IV missions)
+        Flight = 5       // Helicopter / Plane above MinAltitudeZ
     };
 
     enum class Borough
@@ -55,6 +56,7 @@ namespace
         case MusicMode::WantedTier1: return "WANTED_TIER_1";
         case MusicMode::WantedTier2: return "WANTED_TIER_2";
         case MusicMode::WantedTier3: return "WANTED_TIER_3";
+        case MusicMode::Combat:      return "COMBAT";
         case MusicMode::Flight:      return "FLIGHT";
         default:                     return "NONE";
         }
@@ -104,6 +106,13 @@ namespace
         bool muteGameMusic = false;
         bool respectCarRadio = false; // If true & MuteGameMusic=0 & in-car radio ON -> duck/yield
         float carRadioDuckMult = 0.0f; // 0.0 = yield completely to car radio, 0.25 = subtle bed
+    };
+
+    struct CombatConfig : LayerConfig
+    {
+        int minBursts = 3;        // distinct shot bursts within windowMs to confirm real gunfight
+        int windowMs = 10000;
+        int clearDelayMs = 14000; // quiet ms after last shot before resolving
     };
 
     struct FlightConfig : LayerConfig
@@ -180,6 +189,7 @@ namespace
         float pauseMenuVolumeMult = 0.24f;
         float pauseMenuLowPassHz = 750.0f;
         LayerConfig wanted[3];        // [0]=1-2*, [1]=3-4*, [2]=5-6*
+        CombatConfig combat;          // Universal zero-star sustained gunfight layer
         FlightConfig flight;
         AmbienceConfig ambience;
     };
@@ -195,6 +205,7 @@ namespace
         bool isWastedOrBusted = false;
         bool phoneOpen = false;
         bool inConversation = false;
+        bool isShooting = false;
         bool inVehicle = false;
         uint32_t vehicleType = 0; // 0=AUTO, 1=BIKE, 2=BOAT, 3=TRAIN, 4=HELI, 5=PLANE
         bool inHeliOrPlane = false;
@@ -227,6 +238,7 @@ namespace
     uintptr_t* g_ppPlayers = nullptr;
     uint32_t g_offPlayerPed = 0x598;
     uint32_t g_offInVehFlags = 0x26C;
+    uint32_t g_offPedShootFlags = 0x29C; // CPed + 0x29C, bit 0x08000000 = IS_CHAR_SHOOTING
     uint32_t g_offPedVehicle = 0xB30;
     uint32_t g_offVehicleType = 0x1304;
     uint32_t g_offWantedLevel = 0x3F4; // CPlayerInfo + 0x70 (CWanted) + 0x384 (m_nWantedLevel)
@@ -554,6 +566,19 @@ namespace
         s.wanted[2].muteGameMusic = true;
         s.wanted[2].respectCarRadio = false;
 
+        // Universal Sustained Combat (all ~88 GTA IV missions with 0-star scripted enemies)
+        s.combat.enabled = true;
+        s.combat.volume = 0.27f;
+        s.combat.fadeInMs = 1800;
+        s.combat.fadeOutMs = 4200;
+        s.combat.stemLowGain = 1.0f;
+        s.combat.stemMidGain = 0.85f;
+        s.combat.stemHighGain = 0.55f;
+        s.combat.pitch = 0.96f;
+        s.combat.muteGameMusic = false;
+        s.combat.respectCarRadio = true;
+        s.combat.carRadioDuckMult = 0.0f;
+
         // Flight / Helicopter: Smooth atmospheric Liberty City skyline score
         s.flight.enabled = true;
         s.flight.trackPath = "CutsceneScore\\tracks\\journey_oxygene.wav";
@@ -706,6 +731,13 @@ namespace
                 else if (section == "wanted_tier_1") ApplyLayerKey(s.wanted[0], key, val);
                 else if (section == "wanted_tier_2") ApplyLayerKey(s.wanted[1], key, val);
                 else if (section == "wanted_tier_3") ApplyLayerKey(s.wanted[2], key, val);
+                else if (section == "combat")
+                {
+                    ApplyLayerKey(s.combat, key, val);
+                    if (key == "minbursts") s.combat.minBursts = std::clamp(std::stoi(val), 1, 10);
+                    else if (key == "windowms") s.combat.windowMs = std::clamp(std::stoi(val), 2000, 30000);
+                    else if (key == "cleardelayms") s.combat.clearDelayMs = std::clamp(std::stoi(val), 4000, 45000);
+                }
                 else if (section == "flight")
                 {
                     ApplyLayerKey(s.flight, key, val);
@@ -913,6 +945,10 @@ namespace
             if (SafeRead(reinterpret_cast<const int32_t*>(pPlayerInfo + g_offWantedLevel), wanted2) && wanted2 >= 1 && wanted2 <= 6)
                 g.wantedLevel = wanted2;
         }
+
+        uint32_t shootFlags = 0;
+        if (SafeRead(reinterpret_cast<const uint32_t*>(pPed + g_offPedShootFlags), shootFlags))
+            g.isShooting = (shootFlags & 0x08000000u) != 0;
 
         uint8_t vehFlags = 0;
         uintptr_t pVeh = 0;
@@ -1377,6 +1413,7 @@ namespace
         if (mode == MusicMode::WantedTier1) cfg = settings.wanted[0];
         else if (mode == MusicMode::WantedTier2) cfg = settings.wanted[1];
         else if (mode == MusicMode::WantedTier3) cfg = settings.wanted[2];
+        else if (mode == MusicMode::Combat) cfg = settings.combat;
         else if (mode == MusicMode::Flight)
         {
             cfg = settings.flight;
@@ -1900,6 +1937,11 @@ namespace
         clock::time_point wantedClearTime{};
         bool wantedClearing = false;
 
+        bool combatActive = false;
+        std::vector<clock::time_point> shotBursts;
+        clock::time_point lastShotBurstAt{};
+        clock::time_point lastShotSeenAt{};
+
         auto nextOneShotAt = clock::now() + std::chrono::milliseconds(5000);
         float prevX = 0.0f, prevY = 0.0f, prevZ = 0.0f;
         bool hasPrevPos = false;
@@ -1940,6 +1982,7 @@ namespace
                     if (g_currentMode == MusicMode::WantedTier1) refreshed = s.wanted[0];
                     else if (g_currentMode == MusicMode::WantedTier2) refreshed = s.wanted[1];
                     else if (g_currentMode == MusicMode::WantedTier3) refreshed = s.wanted[2];
+                    else if (g_currentMode == MusicMode::Combat) refreshed = s.combat;
                     else if (g_currentMode == MusicMode::Flight) refreshed = s.flight;
                     bool wantsStems = (!refreshed.stemLowPath.empty() && !refreshed.stemMidPath.empty() && !refreshed.stemHighPath.empty());
                     std::string refStemKey = wantsStems
@@ -2029,6 +2072,8 @@ namespace
                 flightQualifying = false;
                 lastNonZeroWanted = 0;
                 wantedClearing = false;
+                combatActive = false;
+                shotBursts.clear();
                 hasPrevPos = false;
                 smoothedSpeed = 0.0f;
             }
@@ -2108,6 +2153,8 @@ namespace
                 effectiveWanted = 0;
                 lastNonZeroWanted = 0;
                 wantedClearing = false;
+                combatActive = false;
+                shotBursts.clear();
                 g_musicCooldownUntil = now + std::chrono::milliseconds(4500);
             }
             else if (g.wantedLevel > 0)
@@ -2145,9 +2192,45 @@ namespace
             hasPrevPos = true;
             g.speedMps = smoothedSpeed;
 
+            // Universal Sustained-Combat Detector (covers all ~88 GTA IV missions with 0-star gunfights)
+            if (s.combat.enabled && !priority1Cutscene && !g.isWastedOrBusted)
+            {
+                if (g.isShooting)
+                {
+                    lastShotSeenAt = now;
+                    if (shotBursts.empty() || std::chrono::duration_cast<std::chrono::milliseconds>(now - lastShotBurstAt).count() >= 450)
+                    {
+                        shotBursts.push_back(now);
+                        lastShotBurstAt = now;
+                    }
+                }
+                // Prune bursts older than windowMs
+                while (!shotBursts.empty() &&
+                       std::chrono::duration_cast<std::chrono::milliseconds>(now - shotBursts.front()).count() > s.combat.windowMs)
+                {
+                    shotBursts.erase(shotBursts.begin());
+                }
+                if (!combatActive && static_cast<int>(shotBursts.size()) >= s.combat.minBursts)
+                {
+                    combatActive = true;
+                }
+                else if (combatActive &&
+                         std::chrono::duration_cast<std::chrono::milliseconds>(now - lastShotSeenAt).count() >= s.combat.clearDelayMs)
+                {
+                    combatActive = false;
+                    shotBursts.clear();
+                }
+            }
+            else
+            {
+                combatActive = false;
+                shotBursts.clear();
+            }
+
             // STRICT PRIORITY HIERARCHY:
-            //   1. Cutscene / Mission Score (CutsceneScoreIV + Linger) or Wasted/Busted -> SILENCE
+            //   1. Cutscene / Mission Score (CutsceneScoreIV + Linger + Escalation) or Wasted/Busted -> SILENCE
             //   2. Police / Wanted Score (1-2* / 3-4* / 5-6*, with Flashing-Stars Evading LPF)
+            //   2.5 Universal Sustained Gunfight Score (0-star scripted mission shootouts)
             //   3. Flight / Helicopter Score
             //   4. Living World Ambience (3D spatial + cabin muffling + wind rush + phone duck)
             MusicMode desiredMode = MusicMode::None;
@@ -2156,6 +2239,7 @@ namespace
                 if (effectiveWanted >= 5 && s.wanted[2].enabled) desiredMode = MusicMode::WantedTier3;
                 else if (effectiveWanted >= 3 && s.wanted[1].enabled) desiredMode = MusicMode::WantedTier2;
                 else if (effectiveWanted >= 1 && s.wanted[0].enabled) desiredMode = MusicMode::WantedTier1;
+                else if (combatActive && s.combat.enabled) desiredMode = MusicMode::Combat;
                 else if (flightLatched && s.flight.enabled) desiredMode = MusicMode::Flight;
             }
 
@@ -2304,6 +2388,7 @@ namespace
                 if (desiredMode == MusicMode::WantedTier1) { nextCfg = s.wanted[0]; hasNext = true; }
                 else if (desiredMode == MusicMode::WantedTier2) { nextCfg = s.wanted[1]; hasNext = true; }
                 else if (desiredMode == MusicMode::WantedTier3) { nextCfg = s.wanted[2]; hasNext = true; }
+                else if (desiredMode == MusicMode::Combat) { nextCfg = s.combat; hasNext = true; }
                 else if (desiredMode == MusicMode::Flight) { nextCfg = s.flight; hasNext = true; }
 
                 std::string nextStemKey = (!nextCfg.stemLowPath.empty() && !nextCfg.stemMidPath.empty() && !nextCfg.stemHighPath.empty())
@@ -2328,7 +2413,7 @@ namespace
                 }
                 else if (g_currentMode == MusicMode::None)
                 {
-                    bool urgentWanted = (desiredMode == MusicMode::WantedTier2 || desiredMode == MusicMode::WantedTier3);
+                    bool urgentWanted = (desiredMode == MusicMode::WantedTier2 || desiredMode == MusicMode::WantedTier3 || desiredMode == MusicMode::Combat);
                     bool cooldownReady = urgentWanted || (now >= g_musicCooldownUntil);
                     if (cooldownReady && now >= musicRetryAfter)
                     {
@@ -2465,6 +2550,7 @@ namespace
                         if (nextM == MusicMode::WantedTier1) nc = s.wanted[0];
                         else if (nextM == MusicMode::WantedTier2) nc = s.wanted[1];
                         else if (nextM == MusicMode::WantedTier3) nc = s.wanted[2];
+                        else if (nextM == MusicMode::Combat) nc = s.combat;
                         else if (nextM == MusicMode::Flight) nc = s.flight;
                         if (nc.respectCarRadio && !nc.muteGameMusic && g.inVehicle && g.carRadioOn)
                             initScale = nc.carRadioDuckMult;
@@ -2673,7 +2759,7 @@ namespace
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 3.1 loaded");
+        LogLine("LibertyLiveAudio 3.2 loaded");
         LoadConfig();
 
         g_running.store(true);
