@@ -162,6 +162,10 @@ namespace
         float wastedFadePitch = 0.72f;
         float phoneMusicDuckMult = 0.38f;
         float phoneMusicLowPassHz = 1600.0f;
+        float dialogueMusicDuckMult = 0.58f;
+        float dialogueMusicLowPassHz = 2200.0f;
+        bool useTrackOutro = true;
+        int outroTailMs = 6500;
         bool pauseMenuMuffle = true;            // muffle music in ESC menu instead of hard stop
         float pauseMenuVolumeMult = 0.24f;
         float pauseMenuLowPassHz = 750.0f;
@@ -180,6 +184,7 @@ namespace
         bool wantedFlashing = false;
         bool isWastedOrBusted = false;
         bool phoneOpen = false;
+        bool inConversation = false;
         bool inVehicle = false;
         uint32_t vehicleType = 0; // 0=AUTO, 1=BIKE, 2=BOAT, 3=TRAIN, 4=HELI, 5=PLANE
         bool inHeliOrPlane = false;
@@ -220,6 +225,7 @@ namespace
     uint8_t* g_pClockHours = nullptr;
     int32_t* g_pRadioStationRaw = nullptr;
     bool* g_pPhoneDisplay = nullptr;
+    const uint8_t* g_pScriptConvObj = nullptr; // IS_SCRIPTED_CONVERSATION_ONGOING (+0x08 active, +0x0A paused)
     int32_t* g_pWantedHudIdx = nullptr;
     uintptr_t* g_ppWantedHudArr = nullptr;
     uint32_t g_offPlayerState = 0x4E8; // CPlayerInfo::m_nState (3=Wasted, 4=Busted)
@@ -232,6 +238,8 @@ namespace
     bool g_userOverrodeRadio = false;
     bool g_wasInVeh = false;
     std::chrono::steady_clock::time_point g_radioGraceUntil{};
+    bool g_radioSecondOffPending = false;
+    std::chrono::steady_clock::time_point g_radioSecondOffAt{};
 
     void TurnOffCarRadioOnce()
     {
@@ -321,8 +329,19 @@ namespace
     float g_burstVol = 0.2f;
     std::chrono::steady_clock::time_point g_nextBurstShotAt{};
 
-    // AutoLoopSeam cache, folder file list cache (zero repeated disk I/O), & random playlist memory
+    struct TrackAnalysis
+    {
+        bool valid = false;
+        int totalMs = 0;
+        int trimStartMs = 0;
+        int audioEndMs = 0;
+    };
+
+    // AutoLoopSeam cache, track endpoint cache, folder file list cache (zero repeated disk I/O), & random playlist memory
     std::unordered_map<std::string, int> g_autoSeamCache;
+    std::unordered_map<std::string, TrackAnalysis> g_trackAnalysisCache;
+    bool g_outroActive = false;
+    int g_outroEndMs = 0;
     std::unordered_map<std::string, std::vector<std::string>> g_folderFileCache;
     std::unordered_map<std::string, std::string> g_lastPickedTrack;
     std::mt19937 g_rng{ std::random_device{}() };
@@ -639,6 +658,10 @@ namespace
                     else if (key == "wastedfadepitch") s.wastedFadePitch = std::clamp(std::stof(val), 0.55f, 1.0f);
                     else if (key == "phonemusicduckmult") s.phoneMusicDuckMult = std::clamp(std::stof(val), 0.0f, 1.0f);
                     else if (key == "phonemusiclowpasshz") s.phoneMusicLowPassHz = std::clamp(std::stof(val), 500.0f, 18000.0f);
+                    else if (key == "dialoguemusicduckmult") s.dialogueMusicDuckMult = std::clamp(std::stof(val), 0.15f, 1.0f);
+                    else if (key == "dialoguemusiclowpasshz") s.dialogueMusicLowPassHz = std::clamp(std::stof(val), 600.0f, 18000.0f);
+                    else if (key == "usetrackoutro") s.useTrackOutro = ParseBool(val, s.useTrackOutro);
+                    else if (key == "outrotailms") s.outroTailMs = std::clamp(std::stoi(val), 2500, 18000);
                     else if (key == "pausemenumuffle") s.pauseMenuMuffle = ParseBool(val, s.pauseMenuMuffle);
                     else if (key == "pausemenuvolumemult") s.pauseMenuVolumeMult = std::clamp(std::stof(val), 0.0f, 1.0f);
                     else if (key == "pausemenulowpasshz") s.pauseMenuLowPassHz = std::clamp(std::stof(val), 300.0f, 6000.0f);
@@ -791,6 +814,16 @@ namespace
         bool phone = false;
         if (SafeRead(g_pPhoneDisplay, phone))
             g.phoneOpen = phone;
+
+        if (g_pScriptConvObj)
+        {
+            uint8_t convAct = 0, convPau = 0;
+            if (SafeRead(g_pScriptConvObj + 0x08, convAct) && convAct != 0 &&
+                (!SafeRead(g_pScriptConvObj + 0x0A, convPau) || convPau == 0))
+            {
+                g.inConversation = true;
+            }
+        }
 
         if (g_pWantedHudIdx && g_ppWantedHudArr)
         {
@@ -1091,6 +1124,58 @@ namespace
         return bestEndMs;
     }
 
+    TrackAnalysis AnalyzeTrackEndpoints(const std::string& path)
+    {
+        if (auto it = g_trackAnalysisCache.find(path); it != g_trackAnalysisCache.end())
+            return it->second;
+
+        TrackAnalysis res{};
+        ma_decoder_config dcfg = ma_decoder_config_init(ma_format_f32, 1, 22050);
+        ma_decoder dec{};
+        if (ma_decoder_init_file(path.c_str(), &dcfg, &dec) != MA_SUCCESS)
+            return res;
+
+        constexpr ma_uint32 hopFrames = 1102;
+        std::vector<float> buf(hopFrames);
+        std::vector<float> env;
+        env.reserve(4096);
+
+        while (true)
+        {
+            ma_uint64 read = 0;
+            ma_result r = ma_decoder_read_pcm_frames(&dec, buf.data(), hopFrames, &read);
+            if (read == 0) break;
+            double sq = 0.0;
+            for (ma_uint64 i = 0; i < read; ++i)
+                sq += static_cast<double>(buf[i]) * static_cast<double>(buf[i]);
+            env.push_back(static_cast<float>(std::sqrt(sq / static_cast<double>(read))));
+            if (r != MA_SUCCESS || read < hopFrames) break;
+        }
+        ma_decoder_uninit(&dec);
+
+        int nHops = static_cast<int>(env.size());
+        if (nHops < 40) return res;
+
+        float peak = 0.0f;
+        for (float v : env) peak = std::max(peak, v);
+        if (peak < 1e-5f) return res;
+
+        float thresh = peak * 0.008f;
+        int firstH = 0;
+        while (firstH < nHops && env[firstH] < thresh) ++firstH;
+        int lastH = nHops - 1;
+        while (lastH > firstH && env[lastH] < thresh) --lastH;
+
+        res.valid = true;
+        res.totalMs = nHops * 50;
+        res.trimStartMs = (firstH > 3) ? (firstH - 1) * 50 : 0;
+        res.audioEndMs = std::min(res.totalMs, (lastH + 5) * 50);
+        g_trackAnalysisCache[path] = res;
+        LogLine("TRACK ANALYSIS: " + fs::path(path).filename().string() + " total=" + std::to_string(res.totalMs) +
+                "ms trimStart=" + std::to_string(res.trimStartMs) + "ms audioEnd=" + std::to_string(res.audioEndMs) + "ms");
+        return res;
+    }
+
     ma_sound* ActiveMusicSound() { return (g_activeVoice == 0) ? (g_musicALoaded ? &g_musicA : nullptr) : (g_musicBLoaded ? &g_musicB : nullptr); }
     ma_sound* InactiveMusicSound() { return (g_activeVoice == 0) ? (g_musicBLoaded ? &g_musicB : nullptr) : (g_musicALoaded ? &g_musicA : nullptr); }
 
@@ -1120,6 +1205,8 @@ namespace
         g_fadeInActive = false;
         g_fadeOutActive = false;
         g_xfadeActive = false;
+        g_outroActive = false;
+        g_outroEndMs = 0;
         g_currentMode = MusicMode::None;
         g_activeTrackPath.clear();
         g_computedLoopEndMs = 0;
@@ -1136,6 +1223,7 @@ namespace
         }
         g_fadeInActive = false;
         g_xfadeActive = false;
+        g_outroActive = false;
         g_fadeOutActive = true;
         g_fadeOutStart = std::chrono::steady_clock::now();
         g_fadeOutDurationMs = std::max(150, durationMs);
@@ -1143,6 +1231,67 @@ namespace
         g_fadeOutStartVol[1] = g_voiceVol[1];
         for (int i = 0; i < 3; ++i)
             g_stemFadeStartVol[i] = g_stemLoaded[i] ? ma_sound_get_volume(&g_stems[i]) : 0.0f;
+    }
+
+    bool TryStartMusicOutro(const Settings& s, std::chrono::steady_clock::time_point now)
+    {
+        if (!s.useTrackOutro || g_stemMode || !g_musicALoaded || g_activeTrackPath.empty())
+            return false;
+        TrackAnalysis ta = AnalyzeTrackEndpoints(g_activeTrackPath);
+        if (!ta.valid || ta.totalMs < 12000) return false;
+
+        int tailMs = std::clamp(s.outroTailMs, 2500, ta.audioEndMs / 2);
+        int outroStartMs = std::max(ta.trimStartMs, ta.audioEndMs - tailMs);
+        if (ta.audioEndMs - outroStartMs < 2500) return false;
+
+        ma_sound* cur = ActiveMusicSound();
+        if (!cur) return false;
+
+        ma_uint32 sr = ma_engine_get_sample_rate(&g_engine);
+        ma_uint64 curFrames = 0;
+        ma_sound_get_cursor_in_pcm_frames(cur, &curFrames);
+        int curMs = (sr > 0) ? static_cast<int>((curFrames * 1000ULL) / sr) : 0;
+
+        SetGameMusicMuted(false);
+        g_pendingModeAfterFade = MusicMode::None;
+
+        if (curMs >= outroStartMs && curMs < ta.audioEndMs - 800)
+        {
+            ma_sound_set_looping(cur, MA_FALSE);
+            g_fadeInActive = false;
+            g_xfadeActive = false;
+            g_outroActive = true;
+            g_outroEndMs = ta.audioEndMs;
+            if (s.logEvents)
+                LogLine("OUTRO RESOLVE: finishing track naturally (" + std::to_string(curMs) + "ms -> " + std::to_string(ta.audioEndMs) + "ms)");
+            return true;
+        }
+
+        ma_sound* next = InactiveMusicSound();
+        if (!next) return false;
+
+        ma_uint64 outroFrame = (static_cast<ma_uint64>(outroStartMs) * sr) / 1000ULL;
+        ma_sound_stop(next);
+        ma_sound_set_looping(next, MA_FALSE);
+        ma_sound_seek_to_pcm_frame(next, outroFrame);
+        ma_sound_set_pitch(next, g_musicCurrentPitch);
+
+        g_fadeInActive = false;
+        g_xfadeFromVol = g_voiceVol[g_activeVoice];
+        g_xfadeTargetVol = std::max(0.05f, g_voiceVol[g_activeVoice]);
+        g_xfadeDurationMs = 1800;
+        g_xfadeStart = now;
+        g_xfadeActive = true;
+
+        int nextIdx = (g_activeVoice == 0) ? 1 : 0;
+        SetMusicVoiceVol(nextIdx, 0.0f);
+        ma_sound_start(next);
+        g_activeVoice = nextIdx;
+        g_outroActive = true;
+        g_outroEndMs = ta.audioEndMs;
+        if (s.logEvents)
+            LogLine("OUTRO RESOLVE: crossfading into track ending (" + std::to_string(outroStartMs) + "ms -> " + std::to_string(ta.audioEndMs) + "ms)");
+        return true;
     }
 
     bool StartMusicMode(MusicMode mode, const Settings& settings, float initialDynScale)
@@ -1221,7 +1370,9 @@ namespace
             if (cfg.muteGameMusic)
             {
                 TurnOffCarRadioOnce();
-                g_radioGraceUntil = g_stemStartTime + std::chrono::milliseconds(1400);
+                g_radioSecondOffPending = true;
+                g_radioSecondOffAt = g_stemStartTime + std::chrono::milliseconds(1100);
+                g_radioGraceUntil = g_stemStartTime + std::chrono::milliseconds(2200);
                 g_userOverrodeRadio = false;
             }
             if (settings.logEvents)
@@ -1248,12 +1399,13 @@ namespace
         g_activeVoice = 0;
 
         bool useXfade = (cfg.loopCrossfadeMs > 0);
-        if (useXfade)
+        bool needSecondary = useXfade || settings.useTrackOutro;
+        if (needSecondary)
         {
             if (ma_sound_init_from_file(&g_engine, track.c_str(), flags, nullptr, nullptr, &g_musicB) == MA_SUCCESS)
             {
                 g_musicBLoaded = true;
-                ma_sound_set_looping(&g_musicA, MA_FALSE);
+                ma_sound_set_looping(&g_musicA, useXfade ? MA_FALSE : MA_TRUE);
                 ma_sound_set_looping(&g_musicB, MA_FALSE);
             }
             else
@@ -1292,8 +1444,15 @@ namespace
         }
 
         ma_uint32 sr = ma_engine_get_sample_rate(&g_engine);
-        if (cfg.loopStartMs > 0)
-            ma_sound_seek_to_pcm_frame(&g_musicA, (static_cast<ma_uint64>(cfg.loopStartMs) * sr) / 1000ULL);
+        int startMs = cfg.loopStartMs;
+        if (startMs == 0 && settings.useTrackOutro)
+        {
+            TrackAnalysis ta = AnalyzeTrackEndpoints(track);
+            if (ta.valid && ta.trimStartMs > 0)
+                startMs = ta.trimStartMs;
+        }
+        if (startMs > 0)
+            ma_sound_seek_to_pcm_frame(&g_musicA, (static_cast<ma_uint64>(startMs) * sr) / 1000ULL);
 
         g_activeLayerCfg = cfg;
         g_activeTrackPath = track;
@@ -1324,7 +1483,10 @@ namespace
         {
             // GTA V behavior: turn car radio to OFF natively (keeps radio wheel 100% unlocked)
             TurnOffCarRadioOnce();
-            g_radioGraceUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1400);
+            auto radioNow = std::chrono::steady_clock::now();
+            g_radioSecondOffPending = true;
+            g_radioSecondOffAt = radioNow + std::chrono::milliseconds(1100);
+            g_radioGraceUntil = radioNow + std::chrono::milliseconds(2200);
             g_userOverrodeRadio = false;
         }
 
@@ -1602,6 +1764,9 @@ namespace
             if (!g_pPhoneDisplay)
                 if (auto* p = FindPattern("C6 05 ? ? ? ? ? C6 05 ? ? ? ? ? C7 05 ? ? ? ? ? ? ? ? 8B 01"))
                     g_pPhoneDisplay = *reinterpret_cast<bool**>(p + 2);
+            if (!g_pScriptConvObj)
+                if (auto* p = FindPattern("B9 ? ? ? ? E8 ? ? ? ? 84 C0 74 11 B9 ? ? ? ? E8 ? ? ? ? 84 C0 75 03 B0 01 C3 32 C0 C3"))
+                    g_pScriptConvObj = *reinterpret_cast<const uint8_t* const*>(p + 1);
             if (!g_pWantedHudIdx || !g_ppWantedHudArr)
             {
                 if (auto* p = FindPattern("8B 0D ? ? ? ? 53 8B 0C 8D ? ? ? ? 32 DB"))
@@ -1625,6 +1790,7 @@ namespace
                 " clock=" + (g_pClockHours ? "OK" : "MISS") +
                 " radio=" + (g_pRadioStationRaw ? "OK" : "MISS") +
                 " phone=" + (g_pPhoneDisplay ? "OK" : "MISS") +
+                " conv=" + (g_pScriptConvObj ? "OK" : "MISS") +
                 " flash=" + (g_ppWantedHudArr ? "OK" : "MISS") +
                 " musicVol=" + (g_pMusicVolumePref ? "OK" : "MISS"));
 
@@ -1750,7 +1916,9 @@ namespace
                     if (g_currentMode != MusicMode::None && g.inVehicle && !g_userOverrodeRadio && g_activeLayerCfg.muteGameMusic)
                     {
                         TurnOffCarRadioOnce();
-                        g_radioGraceUntil = now + std::chrono::milliseconds(1400);
+                        g_radioSecondOffPending = true;
+                        g_radioSecondOffAt = now + std::chrono::milliseconds(1100);
+                        g_radioGraceUntil = now + std::chrono::milliseconds(2200);
                     }
                 }
                 wasMenuActive = g.menuActive;
@@ -1910,6 +2078,7 @@ namespace
                     g_userOverrodeRadio = false;
                     if (s.logEvents) LogLine("SMART RADIO: Exited vehicle -> resuming open-world score.");
                 }
+                g_radioSecondOffPending = false;
                 g_wasInVeh = false;
             }
             else
@@ -1921,21 +2090,32 @@ namespace
                     if (g_currentMode != MusicMode::None && g_activeLayerCfg.muteGameMusic)
                     {
                         TurnOffCarRadioOnce();
-                        g_radioGraceUntil = now + std::chrono::milliseconds(1400);
-                        if (s.logEvents) LogLine("SMART RADIO: Entered vehicle during score -> car radio set to OFF (wheel unlocked).");
+                        g_radioSecondOffPending = true;
+                        g_radioSecondOffAt = now + std::chrono::milliseconds(1100);
+                        g_radioGraceUntil = now + std::chrono::milliseconds(2200);
+                        if (s.logEvents) LogLine("SMART RADIO: Entered vehicle during score -> car radio set to OFF (2-stage boot guard, wheel unlocked).");
                     }
                 }
-                else if (now >= g_radioGraceUntil)
+                else
                 {
-                    if (g.carRadioOn && !g_userOverrodeRadio)
+                    if (g_radioSecondOffPending && now >= g_radioSecondOffAt)
                     {
-                        g_userOverrodeRadio = true;
-                        if (s.logEvents) LogLine("SMART RADIO: Player tuned radio -> smoothly yielding score.");
+                        g_radioSecondOffPending = false;
+                        if (g_currentMode != MusicMode::None && g_activeLayerCfg.muteGameMusic)
+                            TurnOffCarRadioOnce();
                     }
-                    else if (!g.carRadioOn && g_userOverrodeRadio)
+                    if (now >= g_radioGraceUntil)
                     {
-                        g_userOverrodeRadio = false;
-                        if (s.logEvents) LogLine("SMART RADIO: Player turned radio OFF -> resuming tension score.");
+                        if (g.carRadioOn && !g_userOverrodeRadio)
+                        {
+                            g_userOverrodeRadio = true;
+                            if (s.logEvents) LogLine("SMART RADIO: Player tuned radio -> smoothly yielding score.");
+                        }
+                        else if (!g.carRadioOn && g_userOverrodeRadio)
+                        {
+                            g_userOverrodeRadio = false;
+                            if (s.logEvents) LogLine("SMART RADIO: Player turned radio OFF -> resuming tension score.");
+                        }
                     }
                 }
             }
@@ -1956,6 +2136,7 @@ namespace
                 {
                     if (isEvading) targetDynScale *= s.evadingVolumeMult;
                     if (g.phoneOpen) targetDynScale *= s.phoneMusicDuckMult;
+                    if (g.inConversation) targetDynScale *= s.dialogueMusicDuckMult;
                     // subtle movement energy coupling (calmer when stationary, fuller at chase speed)
                     if (isWantedMode && !isEvading)
                     {
@@ -2008,6 +2189,7 @@ namespace
                 {
                     if (isEvading) targetMusicCut = std::min(targetMusicCut, s.evadingLowPassHz);
                     if (g.phoneOpen) targetMusicCut = std::min(targetMusicCut, s.phoneMusicLowPassHz);
+                    if (g.inConversation) targetMusicCut = std::min(targetMusicCut, s.dialogueMusicLowPassHz);
                 }
                 if (std::fabs(targetMusicCut - g_musicCurrentCutoff) > 30.0f)
                 {
@@ -2055,13 +2237,29 @@ namespace
                             musicRetryAfter = now + std::chrono::seconds(3); // backoff against corrupt/missing file spam
                     }
                 }
-                else if (!g_fadeOutActive)
+                else if (!g_fadeOutActive && !g_outroActive)
                 {
+                    bool cleanExitToNone = (desiredMode == MusicMode::None && !g.isWastedOrBusted && !priority1Cutscene);
+                    if (cleanExitToNone && TryStartMusicOutro(s, now))
+                    {
+                        // Playing real track outro to completion
+                    }
+                    else
+                    {
+                        g_fadeOutWasWasted = g.isWastedOrBusted;
+                        int outMs = g.isWastedOrBusted ? 1400 : (priority1Cutscene ? 850 : g_activeLayerCfg.fadeOutMs);
+                        BeginMusicFadeOut(outMs, desiredMode);
+                    }
+                }
+                else if (g_outroActive && (g.isWastedOrBusted || priority1Cutscene || desiredMode != MusicMode::None))
+                {
+                    // Interrupt outro immediately if a cutscene, death, or new wanted/flight tier begins
+                    g_outroActive = false;
                     g_fadeOutWasWasted = g.isWastedOrBusted;
-                    int outMs = g.isWastedOrBusted ? 1400 : (priority1Cutscene ? 850 : g_activeLayerCfg.fadeOutMs);
+                    int outMs = g.isWastedOrBusted ? 1000 : 750;
                     BeginMusicFadeOut(outMs, desiredMode);
                 }
-                else
+                else if (g_fadeOutActive)
                 {
                     // Update pending target while already fading out
                     if (g.isWastedOrBusted) g_fadeOutWasWasted = true;
@@ -2183,8 +2381,32 @@ namespace
                 }
             }
 
+            // Monitor Auto-Outro natural completion (gentle 900ms tail at audioEndMs)
+            if (g_outroActive && !g_fadeOutActive)
+            {
+                if (ma_sound* cur = ActiveMusicSound())
+                {
+                    ma_uint64 cursor = 0;
+                    ma_sound_get_cursor_in_pcm_frames(cur, &cursor);
+                    ma_uint32 sr = ma_engine_get_sample_rate(&g_engine);
+                    int curMs = (sr > 0) ? static_cast<int>((cursor * 1000ULL) / sr) : 0;
+                    if (ma_sound_at_end(cur) || (g_outroEndMs > 0 && curMs >= g_outroEndMs))
+                    {
+                        UnloadMusic();
+                    }
+                    else if (g_outroEndMs > 900 && curMs >= g_outroEndMs - 900)
+                    {
+                        BeginMusicFadeOut(900, MusicMode::None);
+                    }
+                }
+                else
+                {
+                    UnloadMusic();
+                }
+            }
+
             // Trigger Dual-Voice Equal-Power Crossfade Loop with AutoLoopSeam
-            if (g_currentMode != MusicMode::None && !g_fadeOutActive && !g_xfadeActive && g_musicBLoaded && g_activeLayerCfg.loopCrossfadeMs > 0)
+            if (g_currentMode != MusicMode::None && !g_fadeOutActive && !g_outroActive && !g_xfadeActive && g_musicBLoaded && g_activeLayerCfg.loopCrossfadeMs > 0)
             {
                 if (ma_sound* cur = ActiveMusicSound())
                 {
@@ -2248,11 +2470,12 @@ namespace
                 float intVolFactor = 1.0f - g.interiorBlend * (1.0f - s.ambience.interiorVolumeMult);
                 float cabinVolFactor = g.inClosedCar ? s.ambience.carCabinVolumeMult : 1.0f;
                 float phoneVolFactor = g.phoneOpen ? s.ambience.phoneDuckMult : 1.0f;
+                float convVolFactor = g.inConversation ? 0.65f : 1.0f;
                 float duckFactor = musicPlaying ? s.ambience.duckDuringMusic : 1.0f;
                 // Mute city bed & skip new one-shots while ESC menu is open
                 float menuBedMult = g.menuActive ? 0.0f : 1.0f;
                 float targetBedVol = (priority1Cutscene || g.isWastedOrBusted) ? 0.0f
-                    : std::clamp(s.ambience.cityBedVolume * s.ambience.masterVolume * altFactor * speedFactor * rainFactor * intVolFactor * cabinVolFactor * phoneVolFactor * duckFactor * menuBedMult, 0.0f, 1.0f);
+                    : std::clamp(s.ambience.cityBedVolume * s.ambience.masterVolume * altFactor * speedFactor * rainFactor * intVolFactor * cabinVolFactor * phoneVolFactor * convVolFactor * duckFactor * menuBedMult, 0.0f, 1.0f);
 
                 // Smooth ease for city bed volume
                 g_bedCurrentVol += (targetBedVol - g_bedCurrentVol) * 0.06f;
@@ -2339,7 +2562,7 @@ namespace
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 2.4 loaded");
+        LogLine("LibertyLiveAudio 2.5 loaded");
         LoadConfig();
 
         g_running.store(true);
