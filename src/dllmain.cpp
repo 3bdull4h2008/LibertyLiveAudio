@@ -93,9 +93,9 @@ namespace
         int loopCrossfadeMs = 3500;
         bool autoLoopSeam = true;
         float lowPassHz = 0.0f;  // 0 = off
-        float pitch = 1.0f;      // 0.75..1.15 (slower = heavier emotion, faster = adrenaline build!)
+        float pitch = 1.0f;      // 0.75..1.15 (slower = heavier emotion, faster = adrenaline build)
         bool muteGameMusic = false;
-        bool respectCarRadio = false; // If true & MuteGameMusic=0 & in-car radio ON -> duck/yield!
+        bool respectCarRadio = false; // If true & MuteGameMusic=0 & in-car radio ON -> duck/yield
         float carRadioDuckMult = 0.0f; // 0.0 = yield completely to car radio, 0.25 = subtle bed
     };
 
@@ -155,9 +155,9 @@ namespace
         int wantedExitDelayMs = 1800; // Brief grace before fading out after stars clear
         float evadingVolumeMult = 0.68f;   // GTA V flashing-stars hiding tension duck
         float evadingLowPassHz = 1450.0f;  // Warm muffled hiding LPF when stars flash
-        float evadingPitchMult = 0.93f;    // Slows down slightly while hiding for breathless weight!
+        float evadingPitchMult = 0.93f;    // Slows down slightly while hiding for breathless weight
         float escapeFadePitch = 0.90f;     // Gently winds down tempo as chase fades out on escape
-        float wastedFadePitch = 0.74f;     // Dramatic slow-down matching GTA IV Wasted slow-mo!
+        float wastedFadePitch = 0.74f;     // Dramatic slow-down matching GTA IV Wasted slow-mo
         float phoneMusicDuckMult = 0.38f;  // Duck Wanted/Flight music during phone calls
         LayerConfig wanted[3];        // [0]=1-2*, [1]=3-4*, [2]=5-6*
         FlightConfig flight;
@@ -218,7 +218,7 @@ namespace
     uintptr_t* g_ppWantedHudArr = nullptr;
     uint32_t g_offPlayerState = 0x4E8; // CPlayerInfo::m_nState (3=Wasted, 4=Busted)
 
-    // Radio state (GTA V-style: retunes car radio to OFF without locking PREF_MUSIC_VOLUME!)
+    // Radio state (GTA V-style: retunes car radio to OFF without locking PREF_MUSIC_VOLUME)
     bool g_gameMusicMutedByUs = false;
     int32_t g_savedGameMusicVol = -1;
     int32_t g_targetGameMusicVol = -1;
@@ -240,7 +240,7 @@ namespace
     ma_engine g_engine{};
     bool g_engineReady = false;
 
-    // Music layer (Dual-voice Equal-Power Crossfade Loop + Optional 3-Stem GTA V Layering!)
+    // Music layer (Dual-voice Equal-Power Crossfade Loop + Optional 3-Stem GTA V Layering)
     ma_sound g_musicA{};
     ma_sound g_musicB{};
     bool g_musicALoaded = false;
@@ -283,7 +283,7 @@ namespace
     float g_xfadeTargetVol = 0.25f;
 
     float g_musicDynamicScale = 1.0f; // Smoothly interpolates for car radio ducking / slider changes
-    float g_musicCurrentPitch = 1.0f; // Smoothly interpolates for Slow-Down / Speed-Up system!
+    float g_musicCurrentPitch = 1.0f; // Smoothly interpolates for Slow-Down / Speed-Up system
     bool g_fadeOutWasWasted = false;
 
     // City Bed layer (looping seamless bed + dynamic interior LPF)
@@ -308,14 +308,14 @@ namespace
     float g_oneShotCurrentCutoff = 16000.0f;
     std::string g_loadedBedDir;
 
-    // Pending distant gunfight burst state (2-4 shots from the SAME far 3D location!)
+    // Pending distant gunfight burst state (2-4 shots from the SAME far 3D location)
     int g_burstRemaining = 0;
     std::string g_burstClipPath;
     float g_burstX = 0.0f, g_burstY = 0.0f, g_burstZ = 0.0f;
     float g_burstVol = 0.2f;
     std::chrono::steady_clock::time_point g_nextBurstShotAt{};
 
-    // AutoLoopSeam cache, folder file list cache (zero repeated disk I/O!), & random playlist memory
+    // AutoLoopSeam cache, folder file list cache (zero repeated disk I/O), & random playlist memory
     std::unordered_map<std::string, int> g_autoSeamCache;
     std::unordered_map<std::string, std::vector<std::string>> g_folderFileCache;
     std::unordered_map<std::string, std::string> g_lastPickedTrack;
@@ -484,7 +484,7 @@ namespace
 
     void InitDefaultSettings(Settings& s)
     {
-        // Wanted Tier 1 (1-2 stars): Respects car radio by default!
+        // Wanted Tier 1 (1-2 stars): Respects car radio by default
         s.wanted[0].enabled = true;
         s.wanted[0].trackPath = "CutsceneScore\\tracks\\iv_menu_streamed.wav";
         s.wanted[0].volume = 0.24f;
@@ -496,7 +496,7 @@ namespace
         s.wanted[0].respectCarRadio = true;
         s.wanted[0].carRadioDuckMult = 0.0f;
 
-        // Wanted Tier 2 (3-4 stars): Escalating chase -> ducks car radio smoothly!
+        // Wanted Tier 2 (3-4 stars): Escalating chase -> ducks car radio smoothly
         s.wanted[1].enabled = true;
         s.wanted[1].trackPath = "CutsceneScore\\tracks\\fus_sneakinintheback.wav";
         s.wanted[1].volume = 0.30f;
@@ -507,7 +507,7 @@ namespace
         s.wanted[1].muteGameMusic = true;
         s.wanted[1].respectCarRadio = false;
 
-        // Wanted Tier 3 (5-6 stars): Full Liberty City NOOSE/FIB siege!
+        // Wanted Tier 3 (5-6 stars): Full Liberty City NOOSE/FIB siege
         s.wanted[2].enabled = true;
         s.wanted[2].trackPath = "CutsceneScore\\tracks\\fus_stratus.wav";
         s.wanted[2].volume = 0.34f;
@@ -709,7 +709,7 @@ namespace
             std::lock_guard<std::mutex> lock(g_mutex);
             g_settings = s;
         }
-        g_folderFileCache.clear(); // refresh cached audio directories on config load/reload!
+        g_folderFileCache.clear(); // refresh cached audio directories on config load/reload
         LogLine("Config loaded. Enabled=" + std::to_string(s.enabled) +
                 " MasterVol=" + std::to_string(s.masterVolume) +
                 " Ambience=" + std::to_string(s.ambience.enabled) +
@@ -804,7 +804,7 @@ namespace
         g.valid = true;
 
         // Exact GTA IV 1.2.0.59 STORE_WANTED_LEVEL chain:
-        // pPed -> *(pPed + 0x228) -> +0x70 (CWanted) -> +0x384 (m_nWantedLevel) = +0x3F4!
+        // pPed -> *(pPed + 0x228) -> +0x70 (CWanted) -> +0x384 (m_nWantedLevel) = +0x3F4
         uintptr_t pPedPlayerInfo = 0;
         if (SafeRead(reinterpret_cast<const uintptr_t*>(pPed + 0x228), pPedPlayerInfo) && pPedPlayerInfo >= 0x10000)
         {
@@ -868,7 +868,7 @@ namespace
         return g;
     }
 
-    // Coordinated PREF_MUSIC_VOLUME helper (never collides with CutsceneScoreIV or ESC/Alt+F4!)
+    // Coordinated PREF_MUSIC_VOLUME helper (never collides with CutsceneScoreIV or ESC/Alt+F4)
     float GetEffectiveMusicMaster(const Settings& s)
     {
         float vol = s.masterVolume;
@@ -891,7 +891,7 @@ namespace
     void SetGameMusicMuted(bool mute)
     {
         if (!g_pMusicVolumePref) return;
-        // Never fight CutsceneScoreIV if it owns PREF_MUSIC_VOLUME!
+        // Never fight CutsceneScoreIV if it owns PREF_MUSIC_VOLUME
         if (g_coord.IsCutsceneMutingRadio())
         {
             if (!mute && g_gameMusicMutedByUs)
@@ -911,7 +911,7 @@ namespace
         {
             if (!g_gameMusicMutedByUs && g_targetGameMusicVol < 0)
             {
-                if (cur <= 0) return; // User already has game music at 0!
+                if (cur <= 0) return; // User already has game music at 0
                 g_savedGameMusicVol = cur;
             }
             if (g_savedGameMusicVol > 0)
@@ -1137,7 +1137,7 @@ namespace
         bool hasStems = (!cfg.stemLowPath.empty() && !cfg.stemMidPath.empty() && !cfg.stemHighPath.empty());
         if (!cfg.enabled || (!hasStems && cfg.trackPath.empty()) || cfg.volume <= 0.0f) return false;
 
-        // Multi-Stem GTA V Mode (3 synchronized phase-locked stems!)
+        // Multi-Stem GTA V Mode (3 synchronized phase-locked stems)
         if (hasStems)
         {
             std::string p[3] = { ResolvePath(cfg.stemLowPath), ResolvePath(cfg.stemMidPath), ResolvePath(cfg.stemHighPath) };
@@ -1180,7 +1180,7 @@ namespace
                 ma_sound_set_pitch(&g_stems[i], std::clamp(cfg.pitch, 0.65f, 1.25f));
             }
 
-            // Start all 3 stems together in lockstep!
+            // Start all 3 stems together in lockstep
             for (int i = 0; i < 3; ++i) ma_sound_start(&g_stems[i]);
 
             g_stemMode = true;
@@ -1205,7 +1205,7 @@ namespace
                 g_userOverrodeRadio = false;
             }
             if (settings.logEvents)
-                LogLine(std::string("MULTI-STEM START [") + ModeName(mode) + "] 3-layer GTA V stems active!");
+                LogLine(std::string("MULTI-STEM START [") + ModeName(mode) + "] 3 stems active");
             return true;
         }
 
@@ -1247,7 +1247,7 @@ namespace
             ma_sound_set_looping(&g_musicA, MA_TRUE);
         }
 
-        // Always attach dynamic Music LPF node so Evading/Flashing-Stars LPF sweeps smoothly in real time!
+        // Always attach dynamic Music LPF node so Evading/Flashing-Stars LPF sweeps smoothly in real time
         double initCut = (cfg.lowPassHz > 0.0f) ? static_cast<double>(cfg.lowPassHz) : 18000.0;
         if (!g_musicLpfReady)
         {
@@ -1302,7 +1302,7 @@ namespace
 
         if (cfg.muteGameMusic)
         {
-            // GTA V behavior: turn car radio to OFF natively (keeps radio wheel 100% unlocked!)
+            // GTA V behavior: turn car radio to OFF natively (keeps radio wheel 100% unlocked)
             TurnOffCarRadioOnce();
             g_radioGraceUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1400);
             g_userOverrodeRadio = false;
@@ -1443,7 +1443,7 @@ namespace
     {
         if (!g_engineReady || !s.ambience.enabled) return;
 
-        // Weight categories by Borough + Time of Day (GTA V realism: mostly smooth distant traffic, rare sirens, very rare gun bursts!)
+        // Weight categories by Borough + Time of Day (GTA V realism: mostly smooth distant traffic, rare sirens, very rare gun bursts)
         const auto& bw = s.ambience.borough[static_cast<int>(g.borough)];
         bool isNight = (g.hour >= 22 || g.hour < 6);
         float wTraffic = bw.traffic * (isNight ? 0.65f : 1.35f) * 2.4f;
@@ -1505,7 +1505,7 @@ namespace
 
         PlaySpatialClipAt(clip, s.ambience.enable3D, sx, sy, sz, finalVol);
 
-        // Realistic distant shootout burst (2-4 shots from the exact same far 3D point!)
+        // Realistic distant shootout burst (2-4 shots from the exact same far 3D point)
         if (isGunBurst)
         {
             std::uniform_int_distribution<int> shotsDist(1, 3);
@@ -1526,7 +1526,7 @@ namespace
         if (ma_engine_init(nullptr, &g_engine) == MA_SUCCESS)
         {
             g_engineReady = true;
-            LogLine("Audio engine initialized (miniaudio 3D + dual-voice music).");
+            LogLine("miniaudio initialized");
         }
         else
         {
@@ -1645,7 +1645,7 @@ namespace
 
             bool focused = IsGameWindowFocused();
 
-            // Hot-reload INI (F11) — also live-switches active track if Track= changed!
+            // Hot-reload INI (F11) - also live-switches active track if Track= changed
             bool reloadDown = focused && ((GetAsyncKeyState(s.reloadKey) & 0x8000) != 0);
             if (reloadDown && !prevReload)
             {
@@ -1683,10 +1683,10 @@ namespace
             GameSnapshot g = ReadGameSnapshot();
             auto now = clock::now();
 
-            // Priority 1: Cutscene / CutsceneScoreIV (including LingerAfterEndMs!)
+            // Priority 1: Cutscene / CutsceneScoreIV (including LingerAfterEndMs)
             bool priority1Cutscene = g.inCutscene || g_coord.IsCutsceneScoreActive();
 
-            // Pause Menu PREF_MUSIC_VOLUME protection (identical to CutsceneScoreIV!)
+            // Pause Menu PREF_MUSIC_VOLUME protection (identical to CutsceneScoreIV)
             if (g.menuActive != wasMenuActive)
             {
                 if (g.menuActive)
@@ -1716,7 +1716,7 @@ namespace
                 wasMenuActive = g.menuActive;
             }
 
-            // Savegame / Loading Screen guard: cleanly reset all open-world state so new saves start fresh!
+            // Savegame / Loading Screen guard: cleanly reset all open-world state so new saves start fresh
             if (g.loading)
             {
                 if (g_currentMode != MusicMode::None || g_musicALoaded)
@@ -1786,7 +1786,7 @@ namespace
                 flightQualifying = false;
             }
 
-            // Determine Wanted state with brief exit grace — IMMEDIATELY clear on Wasted/Busted so hospital never restarts!
+            // Determine Wanted state with brief exit grace - IMMEDIATELY clear on Wasted/Busted so hospital never restarts
             int effectiveWanted = g.wantedLevel;
             if (g.isWastedOrBusted)
             {
@@ -1812,7 +1812,7 @@ namespace
                 }
             }
 
-            // Compute real-time player speed (m/s) for GTA V open-air wind rush!
+            // Compute real-time player speed (m/s) for GTA V open-air wind rush
             if (hasPrevPos)
             {
                 float dtSec = std::chrono::duration<float>(now - prevPosTime).count();
@@ -1829,13 +1829,11 @@ namespace
             hasPrevPos = true;
             g.speedMps = smoothedSpeed;
 
-            // =================================================================
             // STRICT PRIORITY HIERARCHY:
             //   1. Cutscene / Mission Score (CutsceneScoreIV + Linger) or Wasted/Busted -> SILENCE
-            //   2. Police / Wanted Score (1-2* / 3-4* / 5-6*, with Flashing-Stars Evading LPF!)
+            //   2. Police / Wanted Score (1-2* / 3-4* / 5-6*, with Flashing-Stars Evading LPF)
             //   3. Flight / Helicopter Score
             //   4. Living World Ambience (3D spatial + cabin muffling + wind rush + phone duck)
-            // =================================================================
             MusicMode desiredMode = MusicMode::None;
             if (!priority1Cutscene && !g.isWastedOrBusted)
             {
@@ -1845,11 +1843,11 @@ namespace
                 else if (flightLatched && s.flight.enabled) desiredMode = MusicMode::Flight;
             }
 
-            // GTA V-style Native Car Radio Control (ZERO hardcoded keys, works on Mouse/Keyboard/Controller!):
+            // GTA V-style Native Car Radio Control (ZERO hardcoded keys, works on Mouse/Keyboard/Controller):
             // PREF_MUSIC_VOLUME stays untouched so GTA IV's radio wheel is ALWAYS unlocked.
             // Entering a vehicle during Wanted/Flight sets car radio to OFF (255) once;
-            // if the player spins the radio wheel to ANY station -> score smoothly fades out!
-            // Turning radio OFF or exiting vehicle -> score smoothly fades back in!
+            // if the player spins the radio wheel to ANY station -> score smoothly fades out
+            // Turning radio OFF or exiting vehicle -> score smoothly fades back in
             if (!g.inVehicle)
             {
                 if (g_userOverrodeRadio)
@@ -1887,7 +1885,7 @@ namespace
                 }
             }
 
-            // Smart dynamic music scale: Radio override + Phone call duck + Flashing-Stars Evading tension!
+            // Smart dynamic music scale: Radio override + Phone call duck + Flashing-Stars Evading tension
             bool isWantedMode = (g_currentMode == MusicMode::WantedTier1 || g_currentMode == MusicMode::WantedTier2 || g_currentMode == MusicMode::WantedTier3);
             bool isEvading = isWantedMode && g.wantedFlashing;
             float targetDynScale = 1.0f;
@@ -1904,7 +1902,7 @@ namespace
             }
             g_musicDynamicScale += (targetDynScale - g_musicDynamicScale) * 0.08f;
 
-            // Smooth Dynamic Pitch / Slow-Up System!
+            // Smooth Dynamic Pitch / Slow-Up System
             if (g_currentMode != MusicMode::None)
             {
                 float targetPitch = g_activeLayerCfg.pitch;
@@ -1932,7 +1930,7 @@ namespace
                 }
             }
 
-            // Smooth GTA V Evading LPF sweep on Wanted music!
+            // Smooth GTA V Evading LPF sweep on Wanted music
             if (g_musicLpfReady && g_currentMode != MusicMode::None)
             {
                 float baseCut = (g_activeLayerCfg.lowPassHz > 0.0f) ? g_activeLayerCfg.lowPassHz : 18000.0f;
@@ -1946,10 +1944,10 @@ namespace
                 }
             }
 
-            // Transition MusicMode smoothly (Same-track intensity morph OR Ease-Out -> Ease-In!)
+            // Transition MusicMode smoothly (Same-track intensity morph OR Ease-Out -> Ease-In)
             if (desiredMode != g_currentMode)
             {
-                // Check if desiredMode uses the exact same track -> GTA V-style seamless in-place stem escalation!
+                // Check if desiredMode uses the exact same track -> GTA V-style seamless in-place stem escalation
                 LayerConfig nextCfg{};
                 bool hasNext = false;
                 if (desiredMode == MusicMode::WantedTier1) { nextCfg = s.wanted[0]; hasNext = true; }
@@ -1970,7 +1968,7 @@ namespace
                     g_activeLayerCfg = nextCfg;
                     if (nextCfg.loopEndMs > 0) g_computedLoopEndMs = nextCfg.loopEndMs;
                     if (s.logEvents)
-                        LogLine(std::string("MUSIC ESCALATE [") + ModeName(desiredMode) + "] (same-track seamless LPF/Vol morph!)");
+                        LogLine(std::string("MUSIC ESCALATE [") + ModeName(desiredMode) + "] (same track)");
                 }
                 else if (g_currentMode == MusicMode::None)
                 {
@@ -1980,7 +1978,7 @@ namespace
                         if (desiredMode == MusicMode::WantedTier1 && s.wanted[0].respectCarRadio && !s.wanted[0].muteGameMusic && g.inVehicle && g.carRadioOn)
                             initScale = s.wanted[0].carRadioDuckMult;
                         if (!StartMusicMode(desiredMode, s, initScale))
-                            musicRetryAfter = now + std::chrono::seconds(3); // backoff against corrupt/missing file spam!
+                            musicRetryAfter = now + std::chrono::seconds(3); // backoff against corrupt/missing file spam
                     }
                 }
                 else if (!g_fadeOutActive)
@@ -1997,7 +1995,7 @@ namespace
             }
             else if (g_fadeOutActive && desiredMode == g_currentMode && desiredMode != MusicMode::None)
             {
-                // Desired mode came back while fading out -> smoothly resume!
+                // Desired mode came back while fading out -> smoothly resume
                 g_fadeOutActive = false;
                 g_fadeInActive = true;
                 g_fadeInStart = now;
@@ -2006,7 +2004,7 @@ namespace
                 if (g_activeLayerCfg.muteGameMusic) SetGameMusicMuted(true);
             }
 
-            // Smooth software Ease-In / Live Multi-Stem GTA V Mixing!
+            // Smooth software Ease-In / Live Multi-Stem GTA V Mixing
             if (g_stemMode && !g_fadeOutActive)
             {
                 float fadeInMult = 1.0f;
@@ -2018,7 +2016,7 @@ namespace
                     if (p >= 1.0f) g_fadeInActive = false;
                 }
 
-                // Organic anti-fatigue breathing wave (~34s period) so long chases stay fresh and alive!
+                // Organic anti-fatigue breathing wave (~34s period) so long chases stay fresh and alive
                 float secActive = std::chrono::duration<float>(now - g_stemStartTime).count();
                 float breathMid = 0.88f + 0.12f * std::sin(secActive * 0.185f);
                 float breathHi  = 0.78f + 0.22f * std::sin(secActive * 0.24f + 1.1f);
@@ -2048,13 +2046,13 @@ namespace
             }
             else if (g_currentMode != MusicMode::None && !g_fadeOutActive && !g_xfadeActive)
             {
-                // Smoothly morph live volume for tier escalation, evading duck, phone duck & radio override!
+                // Smoothly morph live volume for tier escalation, evading duck, phone duck & radio override
                 float targetLive = std::clamp(g_activeLayerCfg.volume * GetEffectiveMusicMaster(s) * g_musicDynamicScale, 0.0f, 1.0f);
                 float nextVol = g_voiceVol[g_activeVoice] + (targetLive - g_voiceVol[g_activeVoice]) * 0.08f;
                 SetMusicVoiceVol(g_activeVoice, nextVol);
             }
 
-            // Smooth software Ease-Out (with GTA V staggered stem drop: Drums -> Mid -> Bass!)
+            // Smooth software Ease-Out (with GTA V staggered stem drop: Drums -> Mid -> Bass)
             if (g_fadeOutActive)
             {
                 auto el = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_fadeOutStart).count();
@@ -2062,7 +2060,7 @@ namespace
                 float easedOut = 1.0f - (p * p * (3.0f - 2.0f * p));
                 if (g_stemMode)
                 {
-                    // Staggered drop: High drops by p=0.45, Mid by p=0.72, Low dissolves all the way to p=1.0!
+                    // Staggered drop: High drops by p=0.45, Mid by p=0.72, Low dissolves all the way to p=1.0
                     float pHi  = std::clamp(p / 0.45f, 0.0f, 1.0f);
                     float pMid = std::clamp(p / 0.72f, 0.0f, 1.0f);
                     float e[3] = {
@@ -2152,9 +2150,7 @@ namespace
                 }
             }
 
-            // =================================================================
             // Priority 4: Liberty City Living Ambience (City Bed + 3D One-Shots)
-            // =================================================================
             if (s.ambience.enabled)
             {
                 if (!g_bedLoaded && now >= bedRetryAfter)
@@ -2169,7 +2165,7 @@ namespace
 
                 bool musicPlaying = (g_currentMode != MusicMode::None);
                 float altFactor = 1.0f + std::clamp((g.z - 20.0f) / 70.0f, 0.0f, 1.0f) * (s.ambience.highAltitudeWindBoost - 1.0f);
-                // GTA V Open-Air Speed Wind Rush (motorcycles, boats, helicopters, freefall!)
+                // GTA V Open-Air Speed Wind Rush (motorcycles, boats, helicopters, freefall)
                 float speedFactor = 1.0f;
                 if (!g.inClosedCar && g.interiorBlend < 0.25f)
                     speedFactor = 1.0f + std::clamp((g.speedMps - 14.0f) / 30.0f, 0.0f, 1.0f) * (s.ambience.speedWindBoost - 1.0f);
@@ -2185,8 +2181,8 @@ namespace
                 g_bedCurrentVol += (targetBedVol - g_bedCurrentVol) * 0.06f;
                 if (g_bedLoaded) ma_sound_set_volume(&g_bedSound, g_bedCurrentVol);
 
-                // Smooth dynamic Interior + Closed-Car Cabin Low-Pass Filter!
-                // Only reinit LPF node when cutoff actually changes (>40 Hz) -> saves 99.9% CPU!
+                // Smooth dynamic Interior + Closed-Car Cabin Low-Pass Filter
+                // Only reinit LPF node when cutoff actually changes (>40 Hz) -> saves 99.9% CPU
                 float openCut = g.inClosedCar ? s.ambience.carCabinLowPassHz : 16000.0f;
                 float targetCutoff = openCut * (1.0f - g.interiorBlend) + s.ambience.interiorLowPassHz * g.interiorBlend;
                 if (g_bedLpfReady && std::fabs(targetCutoff - g_bedCurrentCutoff) > 40.0f)
@@ -2254,7 +2250,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("=== LibertyLiveAudio v2.0 loaded (GTA V 3-Stem Layered Engine + Hospital Fix) ===");
+        LogLine("LibertyLiveAudio 2.0 loaded");
         LoadConfig();
 
         g_running.store(true);
@@ -2266,14 +2262,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             InterlockedExchange(&cd->liveMutedRadio, 0);
         RestoreGameMusicImmediate();
         g_running.store(false);
-        // Never join() under Windows loader lock during process termination (lpReserved != nullptr)!
+        // Never join() under Windows loader lock during process termination (lpReserved = nullptr)
         if (lpReserved == nullptr && g_worker.joinable())
             g_worker.join();
         else if (g_worker.joinable())
             g_worker.detach();
         RestoreGameMusicImmediate();
         g_coord.Shutdown();
-        LogLine("=== LibertyLiveAudio unloaded ===");
+        LogLine("LibertyLiveAudio unloaded");
     }
     return TRUE;
 }
