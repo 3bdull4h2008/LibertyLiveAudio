@@ -2108,6 +2108,7 @@ namespace
                 effectiveWanted = 0;
                 lastNonZeroWanted = 0;
                 wantedClearing = false;
+                g_musicCooldownUntil = now + std::chrono::milliseconds(4500);
             }
             else if (g.wantedLevel > 0)
             {
@@ -2672,7 +2673,7 @@ namespace
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 3.0 loaded");
+        LogLine("LibertyLiveAudio 3.1 loaded");
         LoadConfig();
 
         g_running.store(true);
