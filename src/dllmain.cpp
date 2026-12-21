@@ -75,6 +75,12 @@ namespace
         }
     }
 
+    struct StemPoolEntry
+    {
+        std::string tag; // "car", "foot", "night", "siege", or ""
+        std::string dir;
+    };
+
     struct LayerConfig
     {
         bool enabled = true;
@@ -82,6 +88,7 @@ namespace
         std::string stemLowPath; // Optional GTA V multi-stem layer 1 (Bass / Dark Pad)
         std::string stemMidPath; // Optional GTA V multi-stem layer 2 (Mid Pulse / Rhythm)
         std::string stemHighPath;// Optional GTA V multi-stem layer 3 (High Drums / Siege)
+        std::vector<StemPoolEntry> stemPool; // Context-aware 3-stem pool (never repeats back-to-back)
         float stemLowGain = 1.0f;
         float stemMidGain = 1.0f;
         float stemHighGain = 1.0f;
@@ -101,6 +108,7 @@ namespace
 
     struct FlightConfig : LayerConfig
     {
+        std::string nightTrackPath;
         float minAltitudeZ = 18.0f;
         float exitAltitudeZ = 10.0f;
         int enterDelayMs = 1500;
@@ -153,17 +161,19 @@ namespace
         int toggleKey = VK_F12;
         int pollMs = 30;
         int wantedExitDelayMs = 1800; // Brief grace before fading out after stars clear
-        float musicWorldLowPassHz = 5200.0f;    // sits music behind SFX instead of floating on top
-        float interiorMusicLowPassHz = 3200.0f; // subtle room/tunnel warmth on music
+        int musicCooldownMs = 10000;  // Post-action breathing silence before next non-urgent layer
+        float musicWorldLowPassHz = 5000.0f;    // sits music behind SFX instead of floating on top
+        float interiorMusicLowPassHz = 3000.0f; // subtle room/tunnel warmth on music
         float evadingVolumeMult = 0.68f;
-        float evadingLowPassHz = 1450.0f;
+        float evadingLowPassHz = 1200.0f;
         float evadingPitchMult = 0.92f;
-        float escapeFadePitch = 0.84f;
+        float escapeFadePitch = 0.90f;
         float wastedFadePitch = 0.72f;
+        float wastedLowPassHz = 700.0f;
         float phoneMusicDuckMult = 0.38f;
         float phoneMusicLowPassHz = 1600.0f;
-        float dialogueMusicDuckMult = 0.58f;
-        float dialogueMusicLowPassHz = 2200.0f;
+        float dialogueMusicDuckMult = 0.42f;
+        float dialogueMusicLowPassHz = 1800.0f;
         bool useTrackOutro = true;
         int outroTailMs = 6500;
         bool pauseMenuMuffle = true;            // muffle music in ESC menu instead of hard stop
@@ -342,6 +352,7 @@ namespace
     std::unordered_map<std::string, TrackAnalysis> g_trackAnalysisCache;
     bool g_outroActive = false;
     int g_outroEndMs = 0;
+    std::chrono::steady_clock::time_point g_musicCooldownUntil{};
     std::unordered_map<std::string, std::vector<std::string>> g_folderFileCache;
     std::unordered_map<std::string, std::string> g_lastPickedTrack;
     std::mt19937 g_rng{ std::random_device{}() };
@@ -574,6 +585,30 @@ namespace
         else if (key == "stemlow") cfg.stemLowPath = val;
         else if (key == "stemmid") cfg.stemMidPath = val;
         else if (key == "stemhigh") cfg.stemHighPath = val;
+        else if (key == "stempool")
+        {
+            cfg.stemPool.clear();
+            std::istringstream pss(val);
+            std::string item;
+            while (std::getline(pss, item, ','))
+            {
+                item = Trim(item);
+                if (item.empty()) continue;
+                StemPoolEntry e{};
+                size_t col = item.find(':');
+                // Guard against drive letter C:\...
+                if (col != std::string::npos && col >= 2 && col <= 10)
+                {
+                    e.tag = ToLower(Trim(item.substr(0, col)));
+                    e.dir = Trim(item.substr(col + 1));
+                }
+                else
+                {
+                    e.dir = item;
+                }
+                if (!e.dir.empty()) cfg.stemPool.push_back(std::move(e));
+            }
+        }
         else if (key == "stemlowgain") cfg.stemLowGain = std::clamp(std::stof(val), 0.0f, 1.5f);
         else if (key == "stemmidgain") cfg.stemMidGain = std::clamp(std::stof(val), 0.0f, 1.5f);
         else if (key == "stemhighgain") cfg.stemHighGain = std::clamp(std::stof(val), 0.0f, 1.5f);
@@ -649,6 +684,7 @@ namespace
                     else if (key == "reloadkey") s.reloadKey = std::stoi(val, nullptr, 0);
                     else if (key == "togglekey") s.toggleKey = std::stoi(val, nullptr, 0);
                     else if (key == "wantedexitdelayms") s.wantedExitDelayMs = std::clamp(std::stoi(val), 0, 8000);
+                    else if (key == "musiccooldownms") s.musicCooldownMs = std::clamp(std::stoi(val), 0, 30000);
                     else if (key == "musicworldlowpasshz") s.musicWorldLowPassHz = std::clamp(std::stof(val), 1500.0f, 18000.0f);
                     else if (key == "interiormusiclowpasshz") s.interiorMusicLowPassHz = std::clamp(std::stof(val), 800.0f, 18000.0f);
                     else if (key == "evadingvolumemult") s.evadingVolumeMult = std::clamp(std::stof(val), 0.2f, 1.0f);
@@ -656,6 +692,7 @@ namespace
                     else if (key == "evadingpitchmult") s.evadingPitchMult = std::clamp(std::stof(val), 0.75f, 1.05f);
                     else if (key == "escapefadepitch") s.escapeFadePitch = std::clamp(std::stof(val), 0.70f, 1.05f);
                     else if (key == "wastedfadepitch") s.wastedFadePitch = std::clamp(std::stof(val), 0.55f, 1.0f);
+                    else if (key == "wastedlowpasshz") s.wastedLowPassHz = std::clamp(std::stof(val), 300.0f, 4000.0f);
                     else if (key == "phonemusicduckmult") s.phoneMusicDuckMult = std::clamp(std::stof(val), 0.0f, 1.0f);
                     else if (key == "phonemusiclowpasshz") s.phoneMusicLowPassHz = std::clamp(std::stof(val), 500.0f, 18000.0f);
                     else if (key == "dialoguemusicduckmult") s.dialogueMusicDuckMult = std::clamp(std::stof(val), 0.15f, 1.0f);
@@ -672,7 +709,8 @@ namespace
                 else if (section == "flight")
                 {
                     ApplyLayerKey(s.flight, key, val);
-                    if (key == "minaltitudez") s.flight.minAltitudeZ = std::stof(val);
+                    if (key == "nighttrack") s.flight.nightTrackPath = val;
+                    else if (key == "minaltitudez") s.flight.minAltitudeZ = std::stof(val);
                     else if (key == "exitaltitudez") s.flight.exitAltitudeZ = std::stof(val);
                     else if (key == "enterdelayms") s.flight.enterDelayMs = std::max(0, std::stoi(val));
                 }
@@ -1294,7 +1332,44 @@ namespace
         return true;
     }
 
-    bool StartMusicMode(MusicMode mode, const Settings& settings, float initialDynScale)
+    std::string PickStemPackDir(const LayerConfig& cfg, const GameSnapshot& g, const char* catKey)
+    {
+        if (cfg.stemPool.empty()) return {};
+        if (cfg.stemPool.size() == 1) return ResolvePath(cfg.stemPool[0].dir);
+
+        bool isNight = (g.hour >= 20 || g.hour < 6);
+        std::string last = g_lastPickedTrack[catKey];
+        std::uniform_real_distribution<float> jitter(0.0f, 1.8f);
+
+        float bestScore = -1e9f;
+        std::string bestDir;
+        for (const auto& entry : cfg.stemPool)
+        {
+            std::string fullDir = ResolvePath(entry.dir);
+            std::error_code ec;
+            if (!fs::is_directory(fullDir, ec)) continue;
+
+            float score = jitter(g_rng);
+            if (entry.tag == "car" && g.inVehicle) score += 3.0f;
+            else if (entry.tag == "foot" && !g.inVehicle) score += 3.0f;
+            else if (entry.tag == "night" && isNight) score += 3.2f;
+            else if (entry.tag == "siege" && g.wantedLevel >= 6) score += 3.5f;
+
+            if (ToLower(fullDir) == ToLower(last))
+                score -= 100.0f; // never repeat back-to-back
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestDir = fullDir;
+            }
+        }
+        if (!bestDir.empty())
+            g_lastPickedTrack[catKey] = bestDir;
+        return bestDir;
+    }
+
+    bool StartMusicMode(MusicMode mode, const Settings& settings, const GameSnapshot& g, float initialDynScale)
     {
         if (!g_engineReady || mode == MusicMode::None) return false;
 
@@ -1302,7 +1377,23 @@ namespace
         if (mode == MusicMode::WantedTier1) cfg = settings.wanted[0];
         else if (mode == MusicMode::WantedTier2) cfg = settings.wanted[1];
         else if (mode == MusicMode::WantedTier3) cfg = settings.wanted[2];
-        else if (mode == MusicMode::Flight) cfg = settings.flight;
+        else if (mode == MusicMode::Flight)
+        {
+            cfg = settings.flight;
+            bool isNight = (g.hour >= 19 || g.hour < 6);
+            if (isNight && !settings.flight.nightTrackPath.empty())
+                cfg.trackPath = settings.flight.nightTrackPath;
+        }
+
+        // Resolve Context-Aware StemPool if configured
+        std::string stemDir = PickStemPackDir(cfg, g, "WANTED_STEM_POOL");
+        if (!stemDir.empty())
+        {
+            cfg.stemLowPath  = stemDir + "\\stem_low_bass.wav";
+            cfg.stemMidPath  = stemDir + "\\stem_mid_pulse.wav";
+            cfg.stemHighPath = stemDir + "\\stem_high_drums.wav";
+        }
+
         bool hasStems = (!cfg.stemLowPath.empty() && !cfg.stemMidPath.empty() && !cfg.stemHighPath.empty());
         if (!cfg.enabled || (!hasStems && cfg.trackPath.empty()) || cfg.volume <= 0.0f) return false;
 
@@ -1376,7 +1467,8 @@ namespace
                 g_userOverrodeRadio = false;
             }
             if (settings.logEvents)
-                LogLine(std::string("MULTI-STEM START [") + ModeName(mode) + "] 3 stems active");
+                LogLine(std::string("MULTI-STEM START [") + ModeName(mode) + "] pack=" +
+                        (stemDir.empty() ? std::string("custom") : fs::path(stemDir).filename().string()));
             return true;
         }
 
@@ -2185,6 +2277,8 @@ namespace
                 float targetMusicCut = intCut;
                 if (g.menuActive && s.pauseMenuMuffle)
                     targetMusicCut = std::min(targetMusicCut, s.pauseMenuLowPassHz);
+                else if (g_fadeOutActive && g_fadeOutWasWasted)
+                    targetMusicCut = std::min(targetMusicCut, s.wastedLowPassHz);
                 else
                 {
                     if (isEvading) targetMusicCut = std::min(targetMusicCut, s.evadingLowPassHz);
@@ -2216,6 +2310,11 @@ namespace
                     : std::string{};
                 bool sameTrackMorph = (g_currentMode != MusicMode::None && hasNext && !g_fadeOutActive && (
                     (g_stemMode && !nextStemKey.empty() && nextStemKey == g_activeStemKey) ||
+                    (g_stemMode && !nextCfg.stemPool.empty() && (desiredMode == MusicMode::WantedTier3 && g_currentMode == MusicMode::WantedTier2) &&
+                        std::any_of(nextCfg.stemPool.begin(), nextCfg.stemPool.end(), [&](const StemPoolEntry& e) {
+                            std::string d = ResolvePath(e.dir);
+                            return ToLower(d + "\\stem_low_bass.wav|" + d + "\\stem_mid_pulse.wav|" + d + "\\stem_high_drums.wav") == g_activeStemKey;
+                        })) ||
                     (!g_stemMode && !g_activeTrackPath.empty() && ToLower(ResolvePath(nextCfg.trackPath)) == ToLower(g_activeTrackPath))));
 
                 if (sameTrackMorph)
@@ -2228,12 +2327,14 @@ namespace
                 }
                 else if (g_currentMode == MusicMode::None)
                 {
-                    if (now >= musicRetryAfter)
+                    bool urgentWanted = (desiredMode == MusicMode::WantedTier2 || desiredMode == MusicMode::WantedTier3);
+                    bool cooldownReady = urgentWanted || (now >= g_musicCooldownUntil);
+                    if (cooldownReady && now >= musicRetryAfter)
                     {
                         float initScale = 1.0f;
-                        if (desiredMode == MusicMode::WantedTier1 && s.wanted[0].respectCarRadio && !s.wanted[0].muteGameMusic && g.inVehicle && g.carRadioOn)
-                            initScale = s.wanted[0].carRadioDuckMult;
-                        if (!StartMusicMode(desiredMode, s, initScale))
+                        if (hasNext && nextCfg.respectCarRadio && !nextCfg.muteGameMusic && g.inVehicle && g.carRadioOn)
+                            initScale = nextCfg.carRadioDuckMult;
+                        if (!StartMusicMode(desiredMode, s, g, initScale))
                             musicRetryAfter = now + std::chrono::seconds(3); // backoff against corrupt/missing file spam
                     }
                 }
@@ -2354,12 +2455,19 @@ namespace
                     MusicMode nextM = g_pendingModeAfterFade;
                     g_pendingModeAfterFade = MusicMode::None;
                     UnloadMusic();
+                    if (nextM == MusicMode::None && s.musicCooldownMs > 0)
+                        g_musicCooldownUntil = now + std::chrono::milliseconds(s.musicCooldownMs);
                     if (nextM != MusicMode::None && nextM == desiredMode)
                     {
                         float initScale = 1.0f;
-                        if (nextM == MusicMode::WantedTier1 && s.wanted[0].respectCarRadio && !s.wanted[0].muteGameMusic && g.inVehicle && g.carRadioOn)
-                            initScale = s.wanted[0].carRadioDuckMult;
-                        StartMusicMode(nextM, s, initScale);
+                        LayerConfig nc{};
+                        if (nextM == MusicMode::WantedTier1) nc = s.wanted[0];
+                        else if (nextM == MusicMode::WantedTier2) nc = s.wanted[1];
+                        else if (nextM == MusicMode::WantedTier3) nc = s.wanted[2];
+                        else if (nextM == MusicMode::Flight) nc = s.flight;
+                        if (nc.respectCarRadio && !nc.muteGameMusic && g.inVehicle && g.carRadioOn)
+                            initScale = nc.carRadioDuckMult;
+                        StartMusicMode(nextM, s, g, initScale);
                     }
                 }
             }
@@ -2481,9 +2589,11 @@ namespace
                 g_bedCurrentVol += (targetBedVol - g_bedCurrentVol) * 0.06f;
                 if (g_bedLoaded) ma_sound_set_volume(&g_bedSound, g_bedCurrentVol);
 
-                // Smooth dynamic Interior + Closed-Car Cabin Low-Pass Filter
+                // Smooth dynamic Interior + Closed-Car Cabin + Night/Rain warmth Low-Pass Filter
                 // Only reinit LPF node when cutoff actually changes (>40 Hz) -> saves 99.9% CPU
-                float openCut = g.inClosedCar ? s.ambience.carCabinLowPassHz : 16000.0f;
+                bool isNightAmb = (g.hour >= 22 || g.hour < 6);
+                float weatherCut = (isNightAmb || g.rain > 0.25f) ? 9500.0f : 16000.0f;
+                float openCut = g.inClosedCar ? std::min(weatherCut, s.ambience.carCabinLowPassHz) : weatherCut;
                 float targetCutoff = openCut * (1.0f - g.interiorBlend) + s.ambience.interiorLowPassHz * g.interiorBlend;
                 if (g_bedLpfReady && std::fabs(targetCutoff - g_bedCurrentCutoff) > 40.0f)
                 {
@@ -2562,7 +2672,7 @@ namespace
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 2.5 loaded");
+        LogLine("LibertyLiveAudio 3.0 loaded");
         LoadConfig();
 
         g_running.store(true);
