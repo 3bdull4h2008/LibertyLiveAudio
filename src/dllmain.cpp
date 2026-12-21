@@ -1746,6 +1746,12 @@ namespace
                             g_targetGameMusicVol = -1;
                         }
                     }
+                    // Prevent ESC Music Volume 0->9 slider toggle from waking car radio and tripping radio override
+                    if (g_currentMode != MusicMode::None && g.inVehicle && !g_userOverrodeRadio && g_activeLayerCfg.muteGameMusic)
+                    {
+                        TurnOffCarRadioOnce();
+                        g_radioGraceUntil = now + std::chrono::milliseconds(1400);
+                    }
                 }
                 wasMenuActive = g.menuActive;
             }
@@ -2333,7 +2339,7 @@ namespace
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 2.3 loaded");
+        LogLine("LibertyLiveAudio 2.4 loaded");
         LoadConfig();
 
         g_running.store(true);
