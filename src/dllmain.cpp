@@ -592,8 +592,16 @@ namespace
 
         std::string section;
         std::string line;
+        bool firstLine = true;
         while (std::getline(f, line))
         {
+            if (firstLine)
+            {
+                firstLine = false;
+                if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+                    static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF)
+                    line.erase(0, 3);
+            }
             size_t comment = line.find_first_of(";#");
             if (comment != std::string::npos) line = line.substr(0, comment);
             line = Trim(line);
@@ -1624,6 +1632,7 @@ namespace
         bool mutedByUser = false;
         bool wasPaused = false;
         bool wasMenuActive = false;
+        clock::time_point pausedAt{};
 
         bool flightLatched = false;
         clock::time_point flightQualifyStart{};
@@ -1674,7 +1683,13 @@ namespace
                     else if (g_currentMode == MusicMode::WantedTier2) refreshed = s.wanted[1];
                     else if (g_currentMode == MusicMode::WantedTier3) refreshed = s.wanted[2];
                     else if (g_currentMode == MusicMode::Flight) refreshed = s.flight;
-                    if (!refreshed.enabled || ToLower(ResolvePath(refreshed.trackPath)) != ToLower(g_activeTrackPath))
+                    bool wantsStems = (!refreshed.stemLowPath.empty() && !refreshed.stemMidPath.empty() && !refreshed.stemHighPath.empty());
+                    std::string refStemKey = wantsStems
+                        ? ToLower(ResolvePath(refreshed.stemLowPath) + "|" + ResolvePath(refreshed.stemMidPath) + "|" + ResolvePath(refreshed.stemHighPath))
+                        : std::string{};
+                    bool trackChanged = (wantsStems != g_stemMode) ||
+                        (wantsStems ? (refStemKey != g_activeStemKey) : (ToLower(ResolvePath(refreshed.trackPath)) != ToLower(g_activeTrackPath)));
+                    if (!refreshed.enabled || trackChanged)
                         BeginMusicFadeOut(800, refreshed.enabled ? g_currentMode : MusicMode::None);
                     else
                         g_activeLayerCfg = refreshed;
@@ -1701,6 +1716,13 @@ namespace
             // Pause Menu PREF_MUSIC_VOLUME protection (identical to CutsceneScoreIV)
             if (g.menuActive != wasMenuActive)
             {
+                // Pause/resume active 3D world one-shots when opening/closing ESC menu (music stays softly muffled)
+                for (auto& os : g_oneShots)
+                {
+                    if (!os.loaded) continue;
+                    if (g.menuActive) ma_sound_stop(&os.sound);
+                    else if (!ma_sound_at_end(&os.sound)) ma_sound_start(&os.sound);
+                }
                 if (g.menuActive)
                 {
                     if (g_gameMusicMutedByUs || g_targetGameMusicVol >= 0)
@@ -1748,6 +1770,21 @@ namespace
             bool hardPause = !s.enabled || mutedByUser || g.loading || (s.pauseOnFocusLoss && !focused) || (g.menuActive && !s.pauseMenuMuffle);
             if (hardPause != wasPaused)
             {
+                if (hardPause)
+                {
+                    pausedAt = now;
+                }
+                else
+                {
+                    auto pauseDur = now - pausedAt;
+                    g_fadeInStart += pauseDur;
+                    g_fadeOutStart += pauseDur;
+                    g_xfadeStart += pauseDur;
+                    g_nextBurstShotAt += pauseDur;
+                    nextOneShotAt += pauseDur;
+                    wantedClearTime += pauseDur;
+                    flightQualifyStart += pauseDur;
+                }
                 PauseAllAudio(hardPause);
                 wasPaused = hardPause;
             }
@@ -2021,6 +2058,7 @@ namespace
                 else
                 {
                     // Update pending target while already fading out
+                    if (g.isWastedOrBusted) g_fadeOutWasWasted = true;
                     g_pendingModeAfterFade = desiredMode;
                 }
             }
@@ -2283,7 +2321,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 2.1 loaded");
+        LogLine("LibertyLiveAudio 2.2 loaded");
         LoadConfig();
 
         g_running.store(true);
