@@ -2304,16 +2304,28 @@ namespace
         if (g_oneShotLpfReady) { ma_lpf_node_uninit(&g_oneShotLpf, nullptr); g_oneShotLpfReady = false; }
         if (g_engineReady) { ma_engine_uninit(&g_engine); g_engineReady = false; }
     }
-}
+    HMODULE g_hModule = nullptr;
+    std::atomic<bool> g_initialized{ false };
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
-{
-    if (ul_reason_for_call == DLL_PROCESS_ATTACH)
+    bool IsUltimateASILoaderPresent()
     {
-        DisableThreadLibraryCalls(hModule);
+        for (const char* name : { "dinput8.dll", "dsound.dll", "xlive.dll", "vorbisFile.dll", "binkw32.dll" })
+        {
+            if (HMODULE h = GetModuleHandleA(name))
+                if (GetProcAddress(h, "IsUltimateASILoader") != nullptr)
+                    return true;
+        }
+        return false;
+    }
+
+    void StartPlugin()
+    {
+        bool expected = false;
+        if (!g_initialized.compare_exchange_strong(expected, true))
+            return;
 
         char path[MAX_PATH]{};
-        GetModuleFileNameA(hModule, path, MAX_PATH);
+        GetModuleFileNameA(g_hModule, path, MAX_PATH);
         std::string fullPath(path);
         size_t pos = fullPath.find_last_of("\\/");
         g_baseDir = (pos != std::string::npos) ? fullPath.substr(0, pos) : ".";
@@ -2321,11 +2333,27 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         g_logPath = g_baseDir + "\\LibertyLiveAudio.log";
 
         g_coord.Init();
-        LogLine("LibertyLiveAudio 2.2 loaded");
+        LogLine("LibertyLiveAudio 2.3 loaded");
         LoadConfig();
 
         g_running.store(true);
         g_worker = std::thread(WorkerLoop);
+    }
+}
+
+extern "C" __declspec(dllexport) void InitializeASI()
+{
+    StartPlugin();
+}
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved)
+{
+    if (ul_reason_for_call == DLL_PROCESS_ATTACH)
+    {
+        g_hModule = hModule;
+        DisableThreadLibraryCalls(hModule);
+        if (!IsUltimateASILoaderPresent())
+            StartPlugin();
     }
     else if (ul_reason_for_call == DLL_PROCESS_DETACH)
     {
@@ -2333,7 +2361,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             InterlockedExchange(&cd->liveMutedRadio, 0);
         RestoreGameMusicImmediate();
         g_running.store(false);
-        // Never join() under Windows loader lock during process termination (lpReserved = nullptr)
         if (lpReserved == nullptr && g_worker.joinable())
             g_worker.join();
         else if (g_worker.joinable())
